@@ -1,3 +1,4 @@
+
 #include "stdafx.h"
 #include "helper.hpp"
 #include "memory.hpp"
@@ -12,6 +13,7 @@ wchar_t exePath[_MAX_PATH] = { 0 };
 
 // INI Variables
 bool bDisableTAA;
+bool bDisableJitter = false;
 
 void ReadConfig(void)
 {
@@ -29,21 +31,25 @@ void ReadConfig(void)
         LOG(L"Failed to load config file.\n");
 
         std::wstring ini_defaults = L"[Settings]\n"
-                                    wstr(bDisableTAA)" = true";
+                                    wstr(bDisableTAA)" = true\n"
+                                    wstr(bDisableJitter)" = false";
 
         std::wofstream iniFile(config_path);
         iniFile << ini_defaults;
 
         bDisableTAA = true;
+        bDisableJitter = false;
         LOG(L"Created default config file.\n");
     }
     else
     {
         ini.parse(iniFile);
         inipp::get_value(ini.sections[L"Settings"], wstr(bDisableTAA), bDisableTAA);
+        inipp::get_value(ini.sections[L"Settings"], wstr(bDisableJitter), bDisableJitter);
     }
 
     LOG(L"%s: %s (%i)\n", wstr(bDisableTAA), GetBoolStr(bDisableTAA), bDisableTAA);
+    LOG(L"%s: %s (%i)\n", wstr(bDisableJitter), GetBoolStr(bDisableJitter), bDisableJitter);
 }
 
 void DisableTAA(void)
@@ -52,17 +58,20 @@ void DisableTAA(void)
     //   cmp BYTE PTR [rdi+0x2D4], r13b
     //   jne rel32            <- 6 bytes, replaced with NOPs
     // Verified: matches exactly once in the 1.4.x executable.
-    const unsigned char patch1[] = {
-        0x90, 0x90, 0x90, 0x90, 0x90, 0x90
-    };
+    if (bDisableTAA)
+    {
+        const unsigned char patch1[] = {
+            0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+        };
 
-    WritePatchPattern(
-        L"44 38 AF D4 02 00 00 0F 85 ?? ?? ?? ??",
-        patch1,
-        sizeof(patch1),
-        L"Disable TAA",
-        7
-    );
+        WritePatchPattern(
+            L"44 38 AF D4 02 00 00 0F 85 ?? ?? ?? ??",
+            patch1,
+            sizeof(patch1),
+            L"Disable TAA",
+            7
+        );
+    }
 
     // Patch 2: jitter.
     //   test <reg8>, <reg8>
@@ -74,15 +83,18 @@ void DisableTAA(void)
     // matching. The register and stack offset are now wildcards, so the
     // pattern keeps working if the compiler shuffles them again.
     // The "45 84" prefix means test r8b-r15b; the register is the wildcard.
-    const unsigned char patch2[] = { 0x85 };
+    if (bDisableJitter)
+    {
+        const unsigned char patch2[] = { 0x85 };
 
-    WritePatchPattern(
-        L"45 84 ?? 0F 84 ?? ?? ?? ?? 0F B6 84 24 ?? 00 00 00",
-        patch2,
-        sizeof(patch2),
-        L"Disable Jitter",
-        4
-    );
+        WritePatchPattern(
+            L"45 84 ?? 0F 84 ?? ?? ?? ?? 0F B6 84 24 ?? 00 00 00",
+            patch2,
+            sizeof(patch2),
+            L"Disable Jitter",
+            4
+        );
+    }
 }
 
 DWORD __stdcall Main(void*)
@@ -106,7 +118,7 @@ DWORD __stdcall Main(void*)
 
     ReadConfig();
 
-    if (bDisableTAA)
+    if (bDisableTAA || bDisableJitter)
         DisableTAA();
 
     LOG(L"Shutting down " wstr(fp_log) " file handle.\n");
